@@ -80,6 +80,7 @@ function shuffleDeck(cards) {
 
 // === DEAL ===
 function newGame() {
+  clearSelection();
   const toggle = document.getElementById('draw-toggle');
   const drawCount = toggle && toggle.checked ? 3 : 1;
   const deck = shuffleDeck(createDeck());
@@ -234,8 +235,6 @@ function createCardEl(card) {
     return div;
   }
 
-  div.draggable = true;
-
   const sym = SUIT_SYMBOLS[card.suit];
   const rl  = rankLabel(card.rank);
   let center = '';
@@ -371,6 +370,7 @@ function render() {
   renderTableau();
   const mc = document.getElementById('move-count');
   if (mc) mc.textContent = state.moves;
+  applySelectionHighlights();
 }
 
 function spawnConfetti() {
@@ -409,117 +409,215 @@ function hideWinScreen() {
   clearConfetti();
 }
 
-// === INTERACTION ===
+// === SELECTION (click-to-select fallback) ===
+let selected = null; // { cards, sourcePile }
+
+function clearSelection() {
+  document.querySelectorAll('.card.selected').forEach(el => el.classList.remove('selected'));
+  selected = null;
+}
+
+function applySelectionHighlights() {
+  if (!selected) return;
+  selected.cards.forEach(c => {
+    const el = document.querySelector(`.card[data-card-id="${c.id}"]`);
+    if (el) el.classList.add('selected');
+  });
+}
+
+// === MOUSE / TOUCH DRAG ===
+let drag = null;
+// { cards, sourcePile, ghostEl, offsetX, offsetY, startX, startY, started, cardWidth }
+let suppressNextClick = false;
+
+function startDragIfMoved(e) {
+  if (!drag || drag.started) return;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  if (Math.abs(clientX - drag.startX) < 6 && Math.abs(clientY - drag.startY) < 6) return;
+
+  drag.started = true;
+  clearSelection();
+
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost';
+  ghost.style.cssText =
+    `position:fixed;z-index:1000;pointer-events:none;` +
+    `width:${drag.cardWidth}px;height:${104 + (drag.cards.length - 1) * 28}px;opacity:.88;`;
+  drag.cards.forEach((c, i) => {
+    const el = createCardEl(c);
+    Object.assign(el.style, { position: 'absolute', top: `${i * 28}px`, left: '0', width: `${drag.cardWidth}px` });
+    ghost.appendChild(el);
+  });
+  document.body.appendChild(ghost);
+  drag.ghostEl = ghost;
+
+  drag.cards.forEach(c => {
+    const el = document.querySelector(`.card[data-card-id="${c.id}"]`);
+    if (el) el.style.opacity = '0.2';
+  });
+}
+
+function moveGhost(clientX, clientY) {
+  if (!drag || !drag.ghostEl) return;
+  drag.ghostEl.style.left = `${clientX - drag.offsetX}px`;
+  drag.ghostEl.style.top  = `${clientY - drag.offsetY}px`;
+
+  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+  drag.ghostEl.style.visibility = 'hidden';
+  const hit = document.elementFromPoint(clientX, clientY);
+  drag.ghostEl.style.visibility = '';
+  if (hit) {
+    const pEl = hit.closest('[data-pile-id]');
+    if (pEl) {
+      const tp = getPileById(pEl.dataset.pileId);
+      if (tp && isValidMove(drag.cards, tp)) pEl.classList.add('drop-target');
+    }
+  }
+}
+
+function dropDrag(clientX, clientY) {
+  if (!drag || !drag.started) { drag = null; return; }
+
+  suppressNextClick = true;
+  drag.ghostEl.style.visibility = 'hidden';
+  const hit = document.elementFromPoint(clientX, clientY);
+  drag.ghostEl.style.visibility = '';
+
+  if (hit) {
+    const pEl = hit.closest('[data-pile-id]');
+    if (pEl) {
+      const tp = getPileById(pEl.dataset.pileId);
+      if (tp && isValidMove(drag.cards, tp)) moveCards(drag.cards, drag.sourcePile, tp);
+    }
+  }
+
+  drag.ghostEl.remove();
+  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+  drag = null;
+  render();
+}
+
+function handleMouseDown(e) {
+  if (e.button !== 0 || state.won) return;
+  const cardEl = e.target.closest('.card[data-card-id]');
+  if (!cardEl) return;
+  const pile = getPileFromElement(cardEl);
+  if (!pile || pile.type === 'stock') return;
+  const card = pile.cards.find(c => c.id === cardEl.dataset.cardId);
+  if (!card || !card.faceUp) return;
+  if ((pile.type === 'waste' || pile.type === 'foundation') && card !== topCard(pile)) return;
+  const cards = getCardsFromCard(pile, card.id);
+  if (!cards || cards.some(c => !c.faceUp)) return;
+  const rect = cardEl.getBoundingClientRect();
+  drag = { cards, sourcePile: pile, ghostEl: null,
+    offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top,
+    startX: e.clientX, startY: e.clientY, started: false, cardWidth: rect.width };
+}
+
+function handleMouseMove(e) {
+  if (!drag) return;
+  startDragIfMoved(e);
+  if (drag && drag.started) moveGhost(e.clientX, e.clientY);
+}
+
+function handleMouseUp(e) {
+  if (!drag) return;
+  dropDrag(e.clientX, e.clientY);
+}
+
+function handleTouchStart(e) {
+  if (state.won) return;
+  const t = e.touches[0];
+  const cardEl = document.elementFromPoint(t.clientX, t.clientY)?.closest('.card[data-card-id]');
+  if (!cardEl) return;
+  const pile = getPileFromElement(cardEl);
+  if (!pile || pile.type === 'stock') return;
+  const card = pile.cards.find(c => c.id === cardEl.dataset.cardId);
+  if (!card || !card.faceUp) return;
+  if ((pile.type === 'waste' || pile.type === 'foundation') && card !== topCard(pile)) return;
+  const cards = getCardsFromCard(pile, card.id);
+  if (!cards || cards.some(c => !c.faceUp)) return;
+  const rect = cardEl.getBoundingClientRect();
+  drag = { cards, sourcePile: pile, ghostEl: null,
+    offsetX: t.clientX - rect.left, offsetY: t.clientY - rect.top,
+    startX: t.clientX, startY: t.clientY, started: false, cardWidth: rect.width };
+  e.preventDefault();
+}
+
+function handleTouchMove(e) {
+  if (!drag) return;
+  e.preventDefault();
+  startDragIfMoved(e);
+  if (drag && drag.started) moveGhost(e.touches[0].clientX, e.touches[0].clientY);
+}
+
+function handleTouchEnd(e) {
+  if (!drag) return;
+  const t = e.changedTouches[0];
+  if (!drag.started) {
+    // treat as tap — run click logic manually
+    drag = null;
+    const el = document.elementFromPoint(t.clientX, t.clientY);
+    if (el) el.click();
+    return;
+  }
+  dropDrag(t.clientX, t.clientY);
+}
+
+// === CLICK (auto-move top card + click-to-select/move) ===
 function handleClick(e) {
+  if (suppressNextClick) { suppressNextClick = false; return; }
   if (state.won) return;
 
   const pileEl = e.target.closest('[data-pile-id]');
-  if (!pileEl) return;
+  if (!pileEl) { clearSelection(); return; }
   const pile = getPileById(pileEl.dataset.pileId);
-  if (!pile) return;
+  if (!pile) { clearSelection(); return; }
 
-  // Click on stock — draw
   if (pile.type === 'stock') {
+    clearSelection();
     drawFromStock();
     render();
     return;
   }
 
-  // Click on a face-up card — try auto-move to foundation
+  // Drop a selection onto this pile
+  if (selected) {
+    if (isValidMove(selected.cards, pile)) {
+      moveCards(selected.cards, selected.sourcePile, pile);
+      clearSelection();
+      render();
+      return;
+    }
+    clearSelection();
+  }
+
   const cardEl = e.target.closest('.card[data-card-id]');
   if (!cardEl) return;
-
   const card = pile.cards.find(c => c.id === cardEl.dataset.cardId);
   if (!card || !card.faceUp) return;
+  if ((pile.type === 'waste' || pile.type === 'foundation') && card !== topCard(pile)) return;
 
-  // Only auto-move the top card
-  if (card !== topCard(pile)) return;
+  // Auto-move top card to foundation
+  if (card === topCard(pile) && autoMoveToFoundation(card, pile)) { render(); return; }
 
-  if (autoMoveToFoundation(card, pile)) render();
-}
-
-// === DRAG & DROP ===
-let dragData = null;
-
-function handleDragStart(e) {
-  if (state.won) { e.preventDefault(); return; }
-
-  const cardEl = e.target.closest('.card[data-card-id]');
-  if (!cardEl) { e.preventDefault(); return; }
-
-  const pile = getPileFromElement(cardEl);
-  if (!pile || pile.type === 'stock' || pile.type === 'foundation') {
-    e.preventDefault(); return;
-  }
-
-  const cards = getCardsFromCard(pile, cardEl.dataset.cardId);
-  if (!cards || cards.some(c => !c.faceUp)) { e.preventDefault(); return; }
-
-  dragData = { cards, sourcePile: pile };
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', cardEl.dataset.cardId);
-
-  // Dim the cards being dragged after the ghost image is captured
-  setTimeout(() => {
-    cards.forEach(c => {
-      const el = document.querySelector(`.card[data-card-id="${c.id}"]`);
-      if (el) el.classList.add('dragging');
-    });
-  }, 0);
-}
-
-function handleDragOver(e) {
-  if (!dragData) return;
-  const pileEl = e.target.closest('[data-pile-id]');
-  if (!pileEl) return;
-
-  const targetPile = getPileById(pileEl.dataset.pileId);
-  if (targetPile && isValidMove(dragData.cards, targetPile)) {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    pileEl.classList.add('drop-target');
-  }
-}
-
-function handleDragLeave(e) {
-  const pileEl = e.target.closest('[data-pile-id]');
-  if (pileEl && !pileEl.contains(e.relatedTarget)) {
-    pileEl.classList.remove('drop-target');
-  }
-}
-
-function handleDrop(e) {
-  e.preventDefault();
-  if (!dragData) return;
-
-  const pileEl = e.target.closest('[data-pile-id]');
-  if (pileEl) {
-    const targetPile = getPileById(pileEl.dataset.pileId);
-    if (targetPile && isValidMove(dragData.cards, targetPile)) {
-      moveCards(dragData.cards, dragData.sourcePile, targetPile);
-    }
-  }
-
-  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
-  dragData = null;
-  render();
-}
-
-function handleDragEnd() {
-  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
-  document.querySelectorAll('.card.dragging').forEach(el => el.classList.remove('dragging'));
-  dragData = null;
+  // Select card + everything above it
+  const cards = getCardsFromCard(pile, card.id);
+  if (!cards || cards.some(c => !c.faceUp)) return;
+  selected = { cards, sourcePile: pile };
+  applySelectionHighlights();
 }
 
 function attachEvents() {
   const game = document.getElementById('game');
-  game.addEventListener('click',     handleClick);
-  game.addEventListener('dragstart', handleDragStart);
-  game.addEventListener('dragover',  handleDragOver);
-  game.addEventListener('dragleave', handleDragLeave);
-  game.addEventListener('drop',      handleDrop);
-  game.addEventListener('dragend',   handleDragEnd);
-
+  game.addEventListener('click',      handleClick);
+  game.addEventListener('mousedown',  handleMouseDown);
+  document.addEventListener('mousemove',  handleMouseMove);
+  document.addEventListener('mouseup',    handleMouseUp);
+  game.addEventListener('touchstart', handleTouchStart, { passive: false });
+  document.addEventListener('touchmove',  handleTouchMove,  { passive: false });
+  document.addEventListener('touchend',   handleTouchEnd);
   document.getElementById('new-game-btn').addEventListener('click',  newGame);
   document.getElementById('play-again-btn').addEventListener('click', newGame);
 }
