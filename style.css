@@ -1,7 +1,9 @@
 /* === RESET === */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-/* === BASE === */
+/* === BASE — deliberately dark-only theme === */
+:root { color-scheme: dark; }
+
 body {
   background-color: #111;
   background-image:
@@ -16,6 +18,18 @@ body {
   overflow-x: hidden;
   user-select: none;
   -webkit-user-select: none;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+/* Paint the notch strip above the sticky header */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  z-index: 51;
+  background: #000;
 }
 
 /* === HEADER === */
@@ -29,7 +43,7 @@ header {
   flex-wrap: wrap;
   gap: 8px;
   position: sticky;
-  top: 0;
+  top: env(safe-area-inset-top, 0px);
   z-index: 50;
   box-shadow: 0 2px 24px rgba(255,215,0,0.18);
 }
@@ -100,7 +114,7 @@ h1 span {
 
 /* === GAME LAYOUT === */
 #game {
-  padding: 16px;
+  padding: 16px 0;
   max-width: 840px;
   margin: 0 auto;
 }
@@ -386,7 +400,7 @@ h1 span {
 
 /* === RESPONSIVE === */
 @media (max-width: 580px) {
-  #game { padding: 8px; }
+  #game { padding-block: 8px; }
   #top-area, #tableau-area { gap: 4px; }
   h1 { font-size: 1.1rem; letter-spacing: 3px; }
   .move-counter { display: none; }
